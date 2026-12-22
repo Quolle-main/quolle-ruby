@@ -2,6 +2,26 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.3.0 — 2026-12-22
+
+The SDK now covers the whole public API, not just sending. Nothing that worked in 1.2 changes.
+
+### Added
+- `quolle.contacts`: `list`, `create`, `remove`, `resend_confirmation`, and `import` for CSV files (`file:` path or `csv:` contents, sent as a multipart upload, with the required `consent:` and optional `typos:`). `quolle.contacts.lists`: `list`, `create`, `update` (incl. double opt-in), `remove`, `signup_form`, `set_signup_form`.
+- `quolle.segments`: `list`, `create`, `update`, `remove`, `fields`, `preview`, `contacts`.
+- `quolle.topics`: `list`, `create`, `update`, `remove`, `opt_outs`.
+- `quolle.suppressions`: `list`, `create`, `remove`. `quolle.blocklist`: `list`, `create`, `remove`.
+- `quolle.campaigns` (the API's `/v1/broadcasts`): `list`, `create` (with `idempotency_key:`), `get`, `cancel`, `preflight`, `preview`, `test`, `recipients`, `recipient`, `export_recipients` (CSV text), `send_time_insights`, `plan_usage`.
+- `quolle.automations`: `list`, `create`, `get`, `update`, `enable`, `disable`, `archive`, `duplicate`, `runs`, `stats`, `test`, `cancel_run`, and `STEP_TYPES`.
+- `quolle.templates`: `list`, `create`, `get`, `update`, `remove`, `versions`, `version`, `stats`, `timeseries`. Needs the Quolle API to accept API keys on `/v1/templates` (live from 22 Dec 2026).
+- `quolle.domains`: `status`, `set_tracking`, `set_tracking_domain`, `verify_tracking_domain`, `remove_tracking_domain`, `share_records`.
+- `quolle.call(method, path, body:, form:, query:, headers:, response:)` for any route, with the same retries and errors. `request` still works.
+
+### Fixed
+- `PUT` requests: the client had no `PUT`, which several of the new routes use.
+
+Settings that can be cleared send `null` when passed `nil`, and are left out when not passed. All of these need a full-access API key; a sending-only key gets `restricted_api_key`.
+
 ## 1.2.0 — 2026-10-29
 
 ### Added

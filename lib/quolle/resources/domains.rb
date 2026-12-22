@@ -36,6 +36,39 @@ module Quolle
         @client.request("POST", "/v1/domains/#{Path.escape(id)}/recheck")
       end
 
+      # Verification state of one domain, without checking DNS again.
+      def status(id)
+        @client.request("GET", "/v1/domains/#{Path.escape(id)}/status")
+      end
+
+      # Turn open and click tracking on or off for mail from this domain.
+      def set_tracking(id, enabled)
+        @client.request("PATCH", "/v1/domains/#{Path.escape(id)}/tracking", body: { enabled: enabled })
+      end
+
+      # Serve tracked links from your own subdomain (e.g. links.example.com).
+      # Returns the CNAME to publish; then +verify_tracking_domain+.
+      def set_tracking_domain(id, tracking_domain)
+        @client.request("PUT", "/v1/domains/#{Path.escape(id)}/tracking-domain", body: { trackingDomain: tracking_domain })
+      end
+
+      # Check the tracking domain's DNS now.
+      def verify_tracking_domain(id)
+        @client.request("POST", "/v1/domains/#{Path.escape(id)}/tracking-domain/verify")
+      end
+
+      # Go back to Quolle's own tracking domain.
+      def remove_tracking_domain(id)
+        @client.request("DELETE", "/v1/domains/#{Path.escape(id)}/tracking-domain")
+      end
+
+      # Email the DNS records to whoever manages DNS, with an optional note.
+      def share_records(id, email:, message: nil)
+        body = { email: email }
+        body[:message] = message if message
+        @client.request("POST", "/v1/domains/#{Path.escape(id)}/share-records", body: body)
+      end
+
       # Remove a domain. Mail can no longer be sent from it.
       def remove(id)
         @client.request("DELETE", "/v1/domains/#{Path.escape(id)}")
