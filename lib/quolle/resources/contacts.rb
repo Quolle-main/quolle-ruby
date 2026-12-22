@@ -65,8 +65,13 @@ module Quolle
       end
 
       # Add a contact to a list. +metadata+ holds custom fields, usable in
-      # segments and merge tags. An address already on the account comes back
-      # as +{"duplicate" => true, "contact" => {...}}+, now also on the list.
+      # segments and merge tags.
+      #
+      # Returns the contact when the call added it (new, or an existing contact
+      # joining this list). An address already on this list is left as it is
+      # and comes back as +{"duplicate" => true, "contact" => {...}}+. A likely
+      # mistyped address (gamil.com) is still added, with a +warning+ hash:
+      # code, message, suggestion, confidence.
       def create(list_id, email:, first_name: nil, last_name: nil, metadata: nil)
         body = Body.compact(email: email, firstName: first_name, lastName: last_name, metadata: metadata)
         @client.request("POST", "/v1/contacts/#{Path.escape(list_id)}", body: body)
