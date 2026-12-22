@@ -2,6 +2,11 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.3.1 — 2026-12-22
+
+### Fixed
+- `contacts.create` is documented as the API behaves: an address already on that list comes back as `{"duplicate" => true, "contact" => {...}}` and nothing changes, not "now also on the list". A likely mistyped address carries a `warning` hash. No code changes.
+
 ## 1.3.0 — 2026-12-22
 
 The SDK now covers the whole public API, not just sending. Nothing that worked in 1.2 changes.
