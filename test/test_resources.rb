@@ -1,0 +1,336 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "json"
+require "socket"
+require "tmpdir"
+require "quolle"
+
+# Contacts, segments, topics, suppressions, blocklist, campaigns, automations,
+# templates and domain tracking: each method hits the right route with the right body.
+class ResourcesTest < Minitest::Test
+  Resp = Struct.new(:code, :body) do
+    def [](_k) = nil
+  end
+
+  ANSWER = JSON.generate(
+    "lists" => [{ "id" => "l1", "contactCount" => 3 }], "segments" => [], "topics" => [],
+    "broadcasts" => [{ "id" => "b1" }], "runs" => [{ "id" => "run1" }], "templates" => [],
+    "template" => { "id" => "tp1", "slug" => "welcome" }, "versions" => [{ "id" => "v1" }],
+    "version" => { "id" => "v1", "body" => "<p/>" }
+  )
+
+  class Recorder
+    attr_reader :seen
+
+    def initialize
+      @seen = []
+    end
+
+    def use_ssl=(_); end
+    def open_timeout=(_); end
+    def read_timeout=(_); end
+
+    def request(req)
+      @seen << { line: "#{req.method} #{req.path}", body: req.body && JSON.parse(req.body), idem: req["Idempotency-Key"] }
+      Resp.new("200", ANSWER)
+    end
+  end
+
+  def recording
+    rec = Recorder.new
+    original = Net::HTTP.method(:new)
+    Net::HTTP.define_singleton_method(:new) { |*_| rec }
+    yield Quolle::Client.new(api_key: "qle_test", max_retries: 0), rec
+  ensure
+    Net::HTTP.define_singleton_method(:new, original)
+  end
+
+  def lines(rec) = rec.seen.map { |s| s[:line] }
+
+  def test_contacts_and_lists
+    recording do |q, rec|
+      assert_equal 3, q.contacts.lists.list.first["contactCount"]
+      q.contacts.lists.create("Newsletter")
+      q.contacts.lists.update("l1", double_opt_in: true, double_opt_in_redirect: nil)
+      q.contacts.lists.signup_form("l1")
+      q.contacts.lists.set_signup_form("l1", enabled: true, origins: ["https://acme.com"])
+      q.contacts.lists.remove("l1")
+      q.contacts.list("l1", page: 2, limit: 50)
+      q.contacts.create("l1", email: "a@acme.com", first_name: "Ada", metadata: { plan: "pro" })
+      q.contacts.remove("l1", "c1")
+      q.contacts.resend_confirmation("l1", "c1")
+      assert_equal [
+        "GET /v1/contacts/lists",
+        "POST /v1/contacts/lists",
+        "PATCH /v1/contacts/lists/l1",
+        "GET /v1/contacts/lists/l1/signup-form",
+        "PUT /v1/contacts/lists/l1/signup-form",
+        "DELETE /v1/contacts/lists/l1",
+        "GET /v1/contacts/l1?page=2&limit=50",
+        "POST /v1/contacts/l1",
+        "DELETE /v1/contacts/l1/c1",
+        "POST /v1/contacts/l1/c1/resend-confirmation"
+      ], lines(rec)
+      assert_equal({ "name" => "Newsletter" }, rec.seen[1][:body])
+      # An explicit nil is sent as null ("clear it"); arguments not passed are left out.
+      assert_equal({ "doubleOptIn" => true, "doubleOptInRedirect" => nil }, rec.seen[2][:body])
+      assert_equal({ "enabled" => true, "origins" => ["https://acme.com"] }, rec.seen[4][:body])
+      assert_equal({ "email" => "a@acme.com", "firstName" => "Ada", "metadata" => { "plan" => "pro" } }, rec.seen[7][:body])
+    end
+  end
+
+  def test_segments_topics_suppressions_blocklist
+    recording do |q, rec|
+      rule = { "all" => [{ "field" => "metadata.plan", "op" => "eq", "value" => "pro" }] }
+      q.segments.list
+      q.segments.create("Pro", rule)
+      q.segments.update("s1", "Pro users", rule)
+      q.segments.fields
+      q.segments.preview(rule)
+      q.segments.contacts("s1", limit: 10)
+      q.segments.remove("s1")
+      q.topics.list(include_archived: true)
+      q.topics.create("Offers")
+      q.topics.update("t1", archived: true)
+      q.topics.opt_outs("t1")
+      q.topics.remove("t1")
+      q.suppressions.list(reason: "bounce", limit: 20)
+      q.suppressions.create("x@acme.com")
+      q.suppressions.remove("x+tag@acme.com")
+      q.blocklist.list
+      q.blocklist.create("spamtrap.example")
+      q.blocklist.remove("b1")
+      assert_equal [
+        "GET /v1/segments",
+        "POST /v1/segments",
+        "PUT /v1/segments/s1",
+        "GET /v1/segments/fields",
+        "POST /v1/segments/preview",
+        "GET /v1/segments/s1/contacts?limit=10",
+        "DELETE /v1/segments/s1",
+        "GET /v1/topics?includeArchived=true",
+        "POST /v1/topics",
+        "PATCH /v1/topics/t1",
+        "GET /v1/topics/t1/opt-outs",
+        "DELETE /v1/topics/t1",
+        "GET /v1/suppressions?reason=bounce&limit=20",
+        "POST /v1/suppressions",
+        "DELETE /v1/suppressions/x%2Btag%40acme.com",
+        "GET /v1/blocklist",
+        "POST /v1/blocklist",
+        "DELETE /v1/blocklist/b1"
+      ], lines(rec)
+      assert_equal({ "name" => "Pro", "rule" => rule }, rec.seen[1][:body])
+      assert_equal({ "rule" => rule }, rec.seen[4][:body])
+      assert_equal({ "archived" => true }, rec.seen[9][:body])
+      assert_equal({ "pattern" => "spamtrap.example" }, rec.seen[16][:body])
+    end
+  end
+
+  def test_campaigns
+    recording do |q, rec|
+      draft = { list_id: "l1", from: "Acme <news@mail.acme.com>", subject: "Hi", html: "<p>Hi</p>" }
+      assert_equal "b1", q.campaigns.list.first["id"]
+      q.campaigns.create(**draft, segment_id: "s1", scheduled_at: "2027-01-05T09:00:00Z", idempotency_key: "launch-1")
+      q.campaigns.get("b1")
+      q.campaigns.cancel("b1")
+      q.campaigns.preflight(**draft)
+      q.campaigns.preview("l1", topic_id: nil)
+      q.campaigns.test(to: "me@acme.com", **draft)
+      q.campaigns.recipients("b1", filter: "not_opened", limit: 200)
+      q.campaigns.recipient("b1", "r1")
+      q.campaigns.send_time_insights(days: 30, tz: "Africa/Lagos")
+      q.campaigns.plan_usage
+      assert_equal [
+        "GET /v1/broadcasts",
+        "POST /v1/broadcasts",
+        "GET /v1/broadcasts/b1",
+        "POST /v1/broadcasts/b1/cancel",
+        "POST /v1/broadcasts/preflight",
+        "POST /v1/broadcasts/preview",
+        "POST /v1/broadcasts/test",
+        "GET /v1/broadcasts/b1/recipients?filter=not_opened&limit=200",
+        "GET /v1/broadcasts/b1/recipients/r1",
+        "GET /v1/broadcasts/insights/send-time?days=30&tz=Africa%2FLagos",
+        "GET /v1/broadcasts/plan/usage"
+      ], lines(rec)
+      assert_equal({ "listId" => "l1", "from" => "Acme <news@mail.acme.com>", "subject" => "Hi", "html" => "<p>Hi</p>",
+                     "segmentId" => "s1", "scheduledAt" => "2027-01-05T09:00:00Z" }, rec.seen[1][:body])
+      assert_equal "launch-1", rec.seen[1][:idem]
+      assert_nil rec.seen[4][:idem]
+      assert_equal({ "listId" => "l1", "topicId" => nil }, rec.seen[5][:body])
+      assert_equal "me@acme.com", rec.seen[6][:body]["to"]
+    end
+  end
+
+  def test_automations
+    recording do |q, rec|
+      steps = [
+        { key: "t", type: "trigger", config: { on: "list", listId: "l1" } },
+        { key: "e", type: "send_email", config: { template: "welcome", from: "a@mail.acme.com" } }
+      ]
+      connections = [{ from: "t", to: "e" }]
+      q.automations.list
+      q.automations.create(name: "Welcome", steps: steps, connections: connections)
+      q.automations.get("a1")
+      q.automations.update("a1", name: "Welcome v2", topic_id: nil)
+      q.automations.enable("a1")
+      q.automations.disable("a1")
+      q.automations.duplicate("a1")
+      assert_equal "run1", q.automations.runs("a1", status: "running").first["id"]
+      q.automations.stats("a1")
+      q.automations.test("a1", email: "me@acme.com", send_to_me: true)
+      q.automations.cancel_run("run1")
+      q.automations.archive("a1")
+      assert_equal [
+        "GET /v1/automations",
+        "POST /v1/automations",
+        "GET /v1/automations/a1",
+        "PATCH /v1/automations/a1",
+        "POST /v1/automations/a1/enable",
+        "POST /v1/automations/a1/disable",
+        "POST /v1/automations/a1/duplicate",
+        "GET /v1/automations/a1/runs?status=running",
+        "GET /v1/automations/a1/stats",
+        "POST /v1/automations/a1/test",
+        "POST /v1/automations/runs/run1/cancel",
+        "POST /v1/automations/a1/archive"
+      ], lines(rec)
+      assert_equal JSON.parse(JSON.generate(name: "Welcome", steps: steps, connections: connections)), rec.seen[1][:body]
+      assert_equal({ "name" => "Welcome v2", "topicId" => nil }, rec.seen[3][:body])
+      assert_equal({ "email" => "me@acme.com", "sendToMe" => true }, rec.seen[9][:body])
+      assert_includes Quolle::Resources::Automations::STEP_TYPES, "send_email"
+    end
+  end
+
+  def test_templates
+    recording do |q, rec|
+      q.templates.list
+      assert_equal "welcome", q.templates.create(slug: "welcome", name: "Welcome", subject: "Hi {{name}}", body: "<p>Hi</p>")["slug"]
+      assert_equal "tp1", q.templates.get("tp1")["id"]
+      q.templates.update("tp1", text_body: nil, layout: nil)
+      assert_equal "v1", q.templates.versions("tp1").first["id"]
+      assert_equal "<p/>", q.templates.version("tp1", "v1")["body"]
+      q.templates.stats("tp1", from: "2026-12-01")
+      q.templates.timeseries("tp1")
+      q.templates.remove("tp1")
+      assert_equal [
+        "GET /v1/templates",
+        "POST /v1/templates",
+        "GET /v1/templates/tp1",
+        "PUT /v1/templates/tp1",
+        "GET /v1/templates/tp1/versions",
+        "GET /v1/templates/tp1/versions/v1",
+        "GET /v1/templates/tp1/stats?from=2026-12-01",
+        "GET /v1/templates/tp1/stats/timeseries",
+        "DELETE /v1/templates/tp1"
+      ], lines(rec)
+      assert_equal({ "slug" => "welcome", "name" => "Welcome", "subject" => "Hi {{name}}", "body" => "<p>Hi</p>" }, rec.seen[1][:body])
+      assert_equal({ "textBody" => nil, "layout" => nil }, rec.seen[3][:body])
+    end
+  end
+
+  def test_domain_tracking
+    recording do |q, rec|
+      q.domains.status("d1")
+      q.domains.set_tracking("d1", false)
+      q.domains.set_tracking_domain("d1", "links.acme.com")
+      q.domains.verify_tracking_domain("d1")
+      q.domains.remove_tracking_domain("d1")
+      q.domains.share_records("d1", email: "it@acme.com")
+      assert_equal [
+        "GET /v1/domains/d1/status",
+        "PATCH /v1/domains/d1/tracking",
+        "PUT /v1/domains/d1/tracking-domain",
+        "POST /v1/domains/d1/tracking-domain/verify",
+        "DELETE /v1/domains/d1/tracking-domain",
+        "POST /v1/domains/d1/share-records"
+      ], lines(rec)
+      assert_equal({ "enabled" => false }, rec.seen[1][:body])
+      assert_equal({ "trackingDomain" => "links.acme.com" }, rec.seen[2][:body])
+      assert_equal({ "email" => "it@acme.com" }, rec.seen[5][:body])
+    end
+  end
+
+  # ── On the wire: a real socket ────────────────────────────────────────────
+
+  # A one-request HTTP server. Answers with +reply+ ([status, content_type, body])
+  # and yields what arrived.
+  def serve(reply)
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    got = {}
+    thread = Thread.new do
+      sock = server.accept
+      got[:request_line] = sock.gets.to_s.strip
+      headers = {}
+      while (line = sock.gets) && line != "\r\n"
+        k, v = line.split(":", 2)
+        headers[k.downcase] = v.strip
+      end
+      got[:headers] = headers
+      got[:body] = sock.read(headers["content-length"].to_i)
+      status, type, body = reply
+      sock.write("HTTP/1.1 #{status} X\r\nContent-Type: #{type}\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+      sock.close
+    end
+    client = Quolle::Client.new(api_key: "qle_test", base_url: "http://127.0.0.1:#{port}", max_retries: 0)
+    yield client, got, thread
+  ensure
+    server&.close
+  end
+
+  def test_import_sends_multipart_from_a_file
+    csv = "email,first_name\na@acme.com,Ada\nb@acme.com,Bo\n"
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "customers.csv")
+      File.write(path, csv)
+      serve([200, "application/json", JSON.generate(imported: 2, message: "Imported 2 contacts")]) do |q, got, thread|
+        result = q.contacts.import("l1", file: path, consent: "customers", typos: "fix")
+        thread.join
+        assert_equal 2, result["imported"]
+        assert_equal "POST /v1/contacts/l1/import HTTP/1.1", got[:request_line]
+        assert_equal "Bearer qle_test", got[:headers]["authorization"]
+        boundary = got[:headers]["content-type"][/\Amultipart\/form-data; boundary=(.+)\z/, 1]
+        refute_nil boundary
+        body = got[:body]
+        assert_includes body, %(name="file"; filename="customers.csv"\r\nContent-Type: text/csv\r\n\r\n#{csv}\r\n)
+        assert_includes body, %(name="consent"\r\n\r\ncustomers\r\n)
+        assert_includes body, %(name="typos"\r\n\r\nfix\r\n)
+        assert body.end_with?("--#{boundary}--\r\n")
+      end
+    end
+  end
+
+  def test_import_from_contents_surfaces_consent_required
+    serve([400, "application/json", JSON.generate(code: "consent_required", error: "Tell us how they agreed")]) do |q, got, thread|
+      err = assert_raises(Quolle::Error) { q.contacts.import("l1", csv: "email\na@acme.com\n", consent: "customers") }
+      thread.join
+      assert_equal "consent_required", err.code
+      assert_equal 400, err.status_code
+      assert_includes got[:body], %(filename="contacts.csv")
+      refute_includes got[:body], %(name="typos")
+    end
+  end
+
+  def test_import_needs_a_file
+    assert_raises(ArgumentError) { Quolle::Client.new(api_key: "qle_test").contacts.import("l1", consent: "customers") }
+  end
+
+  def test_export_recipients_returns_csv_text
+    serve([200, "text/csv; charset=utf-8", "email,status\na@acme.com,delivered\n"]) do |q, got, thread|
+      assert_equal "email,status\na@acme.com,delivered\n", q.campaigns.export_recipients("b1", filter: "not_opened")
+      thread.join
+      assert_equal "GET /v1/broadcasts/b1/recipients/export?filter=not_opened HTTP/1.1", got[:request_line]
+    end
+  end
+
+  def test_call_reaches_any_route
+    serve([200, "application/json", JSON.generate(plan: "growth")]) do |q, got, thread|
+      assert_equal "growth", q.call("GET", "/v1/usage")["plan"]
+      thread.join
+      assert_equal "GET /v1/usage HTTP/1.1", got[:request_line]
+    end
+  end
+end

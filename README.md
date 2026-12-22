@@ -192,6 +192,124 @@ hook = quolle.webhooks.create(url: "https://example.com/hooks/quolle", events: %
 quolle.webhooks.test(hook["id"])
 quolle.webhooks.deliveries(hook["id"], status: "failed").each { |d| quolle.webhooks.redeliver(hook["id"], d["id"]) }
 new_secret = quolle.webhooks.rotate_secret(hook["id"])["secret"]
+
+# Tracking
+quolle.domains.set_tracking(created["domain"]["id"], true)
+quolle.domains.set_tracking_domain(created["domain"]["id"], "links.example.com")   # then verify_tracking_domain
+```
+
+## Contacts and lists
+
+Everything from here on also needs a full-access key. Arguments are snake_case keywords; results are the API's JSON as hashes, so their keys are camelCase strings.
+
+```ruby
+list = quolle.contacts.lists.create("Newsletter")
+quolle.contacts.lists.update(list["id"], double_opt_in: true, double_opt_in_from: "Acme <hello@mail.example.com>")
+
+quolle.contacts.create(list["id"], email: "ada@example.com", first_name: "Ada", metadata: { plan: "pro" })
+page = quolle.contacts.list(list["id"], page: 1, limit: 100)      # page["contacts"], page["pagination"]
+
+# Import a CSV. `consent:` says how these people agreed to hear from you, and is
+# required: bought, rented or scraped lists can't be imported. Extra columns
+# become custom fields.
+result = quolle.contacts.import(
+  list["id"],
+  file: "customers.csv",      # or csv: contents
+  consent: "customers",       # signup_form | customers | event | other_opt_in
+  typos: "fix"                # gamil.com -> gmail.com (default: skip them)
+)
+puts result["message"]
+
+# A sign-up form for your website
+form = quolle.contacts.lists.set_signup_form(list["id"], enabled: true, origins: ["https://example.com"])
+puts form["embedHtml"]
+```
+
+Segments, topics, suppressions and the blocklist work the same way:
+
+```ruby
+pro = quolle.segments.create("Pro", rule)          # see quolle.segments.fields for what a rule can test
+quolle.segments.preview(pro["rule"])               # { "total" => …, "sample" => […] }
+
+quolle.topics.create("Product news")               # kinds of mail a contact can opt out of
+quolle.suppressions.create("bounced@example.com")
+quolle.blocklist.create("competitor.example")      # an address or a whole domain
+```
+
+Settings that can be cleared (`text_body:`, `layout:`, `topic_id:`, `segment_id:`, `redirect_url:`, …) send `null` when passed `nil`, and are left alone when not passed.
+
+## Campaigns
+
+Marketing campaigns to a list (the API's `/v1/broadcasts`). They need a marketing plan and an approved account. Unsubscribed, bounced and complained addresses, and topic opt-outs, are left out automatically.
+
+```ruby
+draft = { list_id: list["id"], from: "Acme <news@mail.example.com>", subject: "Hi {{firstName}}", html: "<p>…</p>" }
+
+check = quolle.campaigns.preflight(**draft)                    # check["ok"], check["issues"]
+reach = quolle.campaigns.preview(list["id"], segment_id: pro["id"])
+quolle.campaigns.test(to: "me@example.com", **draft)
+
+sent = quolle.campaigns.create(
+  **draft,
+  segment_id: pro["id"],
+  scheduled_at: "2027-01-05T09:00:00Z",
+  idempotency_key: "jan-newsletter"                            # a retry can't send it twice
+)
+
+campaign = quolle.campaigns.get(sent["id"])                    # stats, dispatch, recipients
+csv = quolle.campaigns.export_recipients(sent["id"], filter: "not_opened")
+quolle.campaigns.cancel(sent["id"])
+```
+
+## Automations
+
+```ruby
+sender = "Acme <hello@mail.example.com>"
+welcome = quolle.automations.create(
+  name: "Welcome series",
+  steps: [
+    { key: "start", type: "trigger", config: { on: "list", listId: list["id"] } },   # or on: event / date
+    { key: "hello", type: "send_email", config: { template: "welcome", from: sender } },
+    { key: "wait", type: "delay", config: { duration: "2d" } },
+    { key: "tips", type: "send_email", config: { template: "getting-started", from: sender } }
+  ],
+  connections: [
+    { from: "start", to: "hello" },
+    { from: "hello", to: "wait" },
+    { from: "wait", to: "tips" }
+  ]
+)
+quolle.automations.test(welcome["id"], email: "me@example.com", send_to_me: true)
+quolle.automations.enable(welcome["id"])
+
+running = quolle.automations.runs(welcome["id"], status: "running")
+quolle.automations.disable(welcome["id"])        # runs in progress finish
+```
+
+The step types are `Quolle::Resources::Automations::STEP_TYPES`. For the more involved ones (conditions, webhooks), build the automation in the dashboard and `get` it to see the config it uses.
+
+## Templates
+
+```ruby
+quolle.templates.create(
+  slug: "welcome",
+  name: "Welcome",
+  subject: "Welcome, {{name}}",
+  body: "<p>Hi {{name}}, thanks for joining.</p>"     # Handlebars, checked when saved
+)
+quolle.emails.send(from: "Acme <hello@mail.example.com>", to: "ada@example.com", template: "welcome", variables: { name: "Ada" })
+
+tpl = quolle.templates.list.find { |t| t["slug"] == "welcome" }
+quolle.templates.update(tpl["id"], subject: "Welcome aboard, {{name}}")
+history = quolle.templates.versions(tpl["id"])
+```
+
+## Anything else
+
+`quolle.call(method, path, body:, query:)` reaches any API route with the same authentication, retries and errors:
+
+```ruby
+usage = quolle.call("GET", "/v1/usage")
 ```
 
 ## Automatic retries

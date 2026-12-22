@@ -2,6 +2,7 @@
 
 require "json"
 require "net/http"
+require "securerandom"
 require "uri"
 
 require_relative "version"
@@ -10,6 +11,14 @@ require_relative "resources/emails"
 require_relative "resources/webhooks"
 require_relative "resources/domains"
 require_relative "resources/api_keys"
+require_relative "resources/contacts"
+require_relative "resources/segments"
+require_relative "resources/topics"
+require_relative "resources/suppressions"
+require_relative "resources/blocklist"
+require_relative "resources/campaigns"
+require_relative "resources/automations"
+require_relative "resources/templates"
 
 module Quolle
   # The Quolle API client.
@@ -33,6 +42,22 @@ module Quolle
     attr_reader :domains
     # @return [Quolle::Resources::ApiKeys] API keys (full-access key)
     attr_reader :api_keys
+    # @return [Quolle::Resources::Contacts] contacts on lists, and CSV import; lists are +contacts.lists+
+    attr_reader :contacts
+    # @return [Quolle::Resources::Segments] saved audience rules
+    attr_reader :segments
+    # @return [Quolle::Resources::Topics] kinds of mail a contact can opt out of
+    attr_reader :topics
+    # @return [Quolle::Resources::Suppressions] addresses Quolle won't mail
+    attr_reader :suppressions
+    # @return [Quolle::Resources::Blocklist] addresses and domains you never want to mail
+    attr_reader :blocklist
+    # @return [Quolle::Resources::Campaigns] marketing campaigns (the API's /v1/broadcasts)
+    attr_reader :campaigns
+    # @return [Quolle::Resources::Automations] automations
+    attr_reader :automations
+    # @return [Quolle::Resources::Templates] email templates
+    attr_reader :templates
 
     # 429s that retrying can't fix: the limit resets at a fixed time (midnight
     # UTC, the next billing period), not in seconds. Raised at once so the
@@ -57,6 +82,14 @@ module Quolle
       @webhooks = Resources::Webhooks.new(self)
       @domains = Resources::Domains.new(self)
       @api_keys = Resources::ApiKeys.new(self)
+      @contacts = Resources::Contacts.new(self)
+      @segments = Resources::Segments.new(self)
+      @topics = Resources::Topics.new(self)
+      @suppressions = Resources::Suppressions.new(self)
+      @blocklist = Resources::Blocklist.new(self)
+      @campaigns = Resources::Campaigns.new(self)
+      @automations = Resources::Automations.new(self)
+      @templates = Resources::Templates.new(self)
     end
 
     # Perform an authenticated request and return the parsed JSON body.
@@ -69,6 +102,31 @@ module Quolle
     # @raise [Quolle::Error] on a non-2xx response or transport failure after retries
     # @return [Hash]
     def request(method, path, body: nil, headers: {})
+      call(method, path, body: body, headers: headers)
+    end
+
+    # A request to any API path, with the same retries and errors as every
+    # other call.
+    #
+    # +body+ is sent as JSON; +form+ as multipart/form-data instead, where a
+    # value is a String field or a file Hash (+content:+, +filename:+,
+    # +content_type:+). +query+ becomes the query string (nil values are left
+    # out). +response: :text+ returns the raw body (e.g. CSV) instead of
+    # parsed JSON.
+    #
+    #   usage = quolle.call("GET", "/v1/usage")
+    def call(method, path, body: nil, form: nil, query: nil, headers: {}, response: :json)
+      params = (query || {}).reject { |_, v| v.nil? }.transform_values { |v| v == true || v == false ? v.to_s : v }
+      path = "#{path}?#{URI.encode_www_form(params)}" unless params.empty?
+      payload, content_type =
+        if form
+          multipart(form)
+        elsif !body.nil?
+          [JSON.generate(body), "application/json"]
+        else
+          [nil, "application/json"]
+        end
+
       uri = URI.parse("#{@base_url}#{path}")
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl = uri.scheme == "https"
@@ -78,6 +136,7 @@ module Quolle
       klass = {
         "GET" => Net::HTTP::Get,
         "POST" => Net::HTTP::Post,
+        "PUT" => Net::HTTP::Put,
         "PATCH" => Net::HTTP::Patch,
         "DELETE" => Net::HTTP::Delete
       }.fetch(method.upcase)
@@ -89,11 +148,11 @@ module Quolle
       (0..@max_retries).each do |attempt|
         req = klass.new(uri.request_uri)
         req["Authorization"] = "Bearer #{@api_key}"
-        req["Content-Type"] = "application/json"
-        req["Accept"] = "application/json"
+        req["Content-Type"] = content_type
+        req["Accept"] = response == :text ? "text/csv, text/plain, */*" : "application/json"
         req["User-Agent"] = "quolle-ruby/#{Quolle::VERSION}"
         headers.each { |k, v| req[k] = v }
-        req.body = JSON.generate(body) unless body.nil?
+        req.body = payload unless payload.nil?
 
         begin
           resp = http.request(req)
@@ -119,6 +178,8 @@ module Quolle
               {}
             end
           end
+
+        return resp.body.to_s if (200..299).cover?(status) && response == :text
 
         if (200..299).cover?(status)
           # A 2xx that isn't JSON (a proxy page, a truncated body) is an error,
@@ -147,6 +208,29 @@ module Quolle
     end
 
     private
+
+    # A multipart body and its Content-Type: Strings as fields, Hashes
+    # (+content:+, +filename:+, +content_type:+) as files.
+    def multipart(form)
+      boundary = "quolle-#{SecureRandom.hex(16)}"
+      out = +"".b
+      form.each do |name, value|
+        next if value.nil?
+
+        out << "--#{boundary}\r\n"
+        if value.is_a?(Hash)
+          out << %(Content-Disposition: form-data; name="#{name}"; filename="#{value[:filename] || "file"}"\r\n)
+          out << "Content-Type: #{value[:content_type] || "application/octet-stream"}\r\n\r\n"
+          out << value[:content].to_s.b
+        else
+          out << %(Content-Disposition: form-data; name="#{name}"\r\n\r\n)
+          out << value.to_s.b
+        end
+        out << "\r\n"
+      end
+      out << "--#{boundary}--\r\n"
+      [out, "multipart/form-data; boundary=#{boundary}"]
+    end
 
     # Seconds to wait before the next retry: Retry-After if given, else
     # exponential backoff (0.5, 1, 2, …) capped at 8s, with jitter.

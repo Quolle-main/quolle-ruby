@@ -7,7 +7,7 @@ Gem::Specification.new do |spec|
   spec.version = Quolle::VERSION
   spec.authors = ["Quolle"]
   spec.summary = "Official Ruby SDK for the Quolle email API"
-  spec.description = "Send transactional email through Quolle from Ruby."
+  spec.description = "Send transactional email, and manage contacts, campaigns, automations and templates, through Quolle from Ruby."
   spec.homepage = "https://quolle.com"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.3"
