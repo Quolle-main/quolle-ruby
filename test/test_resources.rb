@@ -326,6 +326,45 @@ class ResourcesTest < Minitest::Test
     end
   end
 
+  # ── Held campaigns, links, the report and templates ──────────────────────
+
+  def test_resume_links_and_from_template_routes
+    recording do |q, rec|
+      q.campaigns.resume("b1")
+      q.campaigns.links("b1")
+      q.campaigns.from_template("tpl 1")
+      q.campaigns.create(list_id: "l1", from: "news@mail.acme.com", subject: "Hi", html: "<p>Hi</p>", template_id: "tpl_1")
+      assert_equal [
+        "POST /v1/broadcasts/b1/resume",
+        "GET /v1/broadcasts/b1/links",
+        "GET /v1/broadcasts/from-template/tpl%201",
+        "POST /v1/broadcasts",
+      ], lines(rec)
+      assert_equal "tpl_1", rec.seen[3][:body]["templateId"]
+    end
+  end
+
+  def test_report_returns_the_file_bytes_untouched
+    pdf = "%PDF-1.7\n\x00\xff\x10 binary".b
+    serve([200, "application/pdf", pdf]) do |q, got, thread|
+      bytes = q.campaigns.report("b1", format: "xlsx", tz: "Europe/London")
+      thread.join
+      assert_equal pdf, bytes
+      assert_equal Encoding::BINARY, bytes.encoding
+      assert_equal "GET /v1/broadcasts/b1/report?format=xlsx&tz=Europe%2FLondon HTTP/1.1", got[:request_line]
+      assert_equal "*/*", got[:headers]["accept"]
+    end
+  end
+
+  def test_a_refused_resume_says_why
+    serve([402, "application/json", JSON.generate(code: "subscription_past_due", error: "Pay first")]) do |q, _got, thread|
+      err = assert_raises(Quolle::Error) { q.campaigns.resume("b1") }
+      thread.join
+      assert_equal "subscription_past_due", err.code
+      assert_equal 402, err.status_code
+    end
+  end
+
   def test_call_reaches_any_route
     serve([200, "application/json", JSON.generate(plan: "growth")]) do |q, got, thread|
       assert_equal "growth", q.call("GET", "/v1/usage")["plan"]

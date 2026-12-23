@@ -112,7 +112,7 @@ module Quolle
     # value is a String field or a file Hash (+content:+, +filename:+,
     # +content_type:+). +query+ becomes the query string (nil values are left
     # out). +response: :text+ returns the raw body (e.g. CSV) instead of
-    # parsed JSON.
+    # parsed JSON; +response: :bytes+ returns it as a binary String (e.g. a PDF).
     #
     #   usage = quolle.call("GET", "/v1/usage")
     def call(method, path, body: nil, form: nil, query: nil, headers: {}, response: :json)
@@ -149,7 +149,12 @@ module Quolle
         req = klass.new(uri.request_uri)
         req["Authorization"] = "Bearer #{@api_key}"
         req["Content-Type"] = content_type
-        req["Accept"] = response == :text ? "text/csv, text/plain, */*" : "application/json"
+        req["Accept"] =
+          case response
+          when :text then "text/csv, text/plain, */*"
+          when :bytes then "*/*"
+          else "application/json"
+          end
         req["User-Agent"] = "quolle-ruby/#{Quolle::VERSION}"
         headers.each { |k, v| req[k] = v }
         req.body = payload unless payload.nil?
@@ -166,6 +171,9 @@ module Quolle
         end
 
         status = resp.code.to_i
+        # A file: return its bytes as they came, before any attempt to read JSON.
+        return resp.body.to_s.b if (200..299).cover?(status) && response == :bytes
+
         json_ok = true
         parsed =
           if resp.body.to_s.empty?

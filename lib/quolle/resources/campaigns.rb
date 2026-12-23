@@ -23,24 +23,65 @@ module Quolle
 
       # Send a campaign now, or at +scheduled_at:+ (ISO 8601). +topic_id:+
       # leaves out people who opted out of that topic; +segment_id:+ sends only
-      # to the list's contacts matching that segment. Pass +idempotency_key:+
-      # so a retried call can't send it twice.
+      # to the list's contacts matching that segment. +template_id:+ records the
+      # saved template it started from (see #from_template); the +html:+ passed
+      # is what's sent. Pass +idempotency_key:+ so a retried call can't send it twice.
       def create(list_id:, from:, subject:, html:, name: nil, reply_to: nil, topic_id: UNSET, segment_id: UNSET,
-                 scheduled_at: nil, idempotency_key: nil)
+                 scheduled_at: nil, template_id: nil, idempotency_key: nil)
         body = message(list_id, from, subject, html, name, reply_to, topic_id, segment_id)
         body[:scheduledAt] = scheduled_at if scheduled_at
+        body[:templateId] = template_id if template_id
         headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
         @client.request("POST", "/v1/broadcasts", body: body, headers: headers)
       end
 
-      # @return [Hash] one campaign with its +stats+, +dispatch+ and per-recipient activity
+      # One campaign with its +stats+, +dispatch+ and per-recipient activity.
+      # +hold+ (also on #list) says why a campaign is held, or why a due
+      # scheduled one is waiting: +{"code", "message", "resumable"}+, else nil.
+      # +sourceTemplate+ is the saved template it started from, if any.
+      # @return [Hash]
       def get(id)
         @client.request("GET", "/v1/broadcasts/#{Path.escape(id)}")
       end
 
-      # Cancel a draft, scheduled or sending campaign. +stopped+ is how many won't be mailed.
+      # Cancel a draft, scheduled, sending or held campaign. +stopped+ is how many won't be mailed.
       def cancel(id)
         @client.request("POST", "/v1/broadcasts/#{Path.escape(id)}/cancel")
+      end
+
+      # Send the rest of a campaign your account stopped part-way
+      # (+hold["resumable"]+): once the marketing plan is paid or upgraded, or
+      # the sending domain verifies again. The plan, limits and domain are
+      # checked again for everyone still waiting; if one still stands this
+      # raises Quolle::Error with that +code+ (e.g. "subscription_past_due"). A
+      # campaign Quolle held raises a 403: contact support, or cancel it.
+      # @return [Hash] +message+, +remaining+
+      def resume(id)
+        @client.request("POST", "/v1/broadcasts/#{Path.escape(id)}/resume")
+      end
+
+      # Which links readers clicked, most clicked first.
+      # @return [Hash] +links+, +people+, +clicks+, +since+
+      def links(id)
+        @client.request("GET", "/v1/broadcasts/#{Path.escape(id)}/links")
+      end
+
+      # The campaign report as file bytes: a PDF, or an Excel workbook
+      # (+format: "xlsx"+) that adds every recipient (up to 50,000). Times in
+      # +tz:+ (IANA, default Africa/Lagos). Limited to 30 reports an hour per account.
+      #
+      #   File.binwrite("report.pdf", quolle.campaigns.report(id))
+      # @return [String] binary
+      def report(id, format: "pdf", tz: nil)
+        @client.call("GET", "/v1/broadcasts/#{Path.escape(id)}/report", query: { format: format, tz: tz }, response: :bytes)
+      end
+
+      # A saved template's subject and HTML (layout included), to start a
+      # campaign from. +unknownFields+ lists merge tags no contact has. Pass
+      # +template_id:+ to #create to record where it came from.
+      # @return [Hash]
+      def from_template(template_id)
+        @client.request("GET", "/v1/broadcasts/from-template/#{Path.escape(template_id)}")
       end
 
       # Check a campaign before sending: +ok+, and +issues+ such as an
