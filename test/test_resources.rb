@@ -372,4 +372,110 @@ class ResourcesTest < Minitest::Test
       assert_equal "GET /v1/usage HTTP/1.1", got[:request_line]
     end
   end
+
+  def test_email_additions
+    recording do |q, rec|
+      q.emails.create(from: "a@acme.com", to: "b@x.com", subject: "Hi", html: "<p>Hi</p>",
+                      cc: ["c@x.com"], bcc: "d@x.com", reply_to: %w[r1@acme.com r2@acme.com],
+                      headers: { "X-Ref" => "1" }, topic_id: "t1")
+      q.emails.reschedule("e1", Time.utc(2027, 1, 2, 3, 4, 5))
+      q.emails.attachments("e1")
+      q.emails.share("e1", expires_in_hours: 4)
+      q.emails.share("e1")
+      assert_equal ["POST /v1/emails/send", "PATCH /v1/emails/e1", "GET /v1/emails/e1/attachments",
+                    "POST /v1/emails/e1/share", "POST /v1/emails/e1/share"], lines(rec)
+      sent = rec.seen[0][:body]
+      assert_equal ["c@x.com"], sent["cc"]
+      assert_equal "d@x.com", sent["bcc"]
+      assert_equal %w[r1@acme.com r2@acme.com], sent["replyTo"]
+      assert_equal({ "X-Ref" => "1" }, sent["headers"])
+      assert_equal "t1", sent["topicId"]
+      assert_equal({ "scheduledAt" => "2027-01-02T03:04:05Z" }, rec.seen[1][:body])
+      assert_equal({ "expiresInHours" => 4 }, rec.seen[3][:body])
+      assert_equal({}, rec.seen[4][:body])
+    end
+  end
+
+  def test_keys_templates_suppressions_domains_additions
+    recording do |q, rec|
+      q.api_keys.rename("k1", "Staging")
+      assert_equal "tp1", q.templates.publish("tp1")["id"]
+      q.templates.duplicate("tp1", slug: "welcome-v2")
+      q.suppressions.create_many(%w[a@x.com b@x.com])
+      q.suppressions.remove_many(["a@x.com"])
+      q.domains.records("d1")
+      q.domains.records("d1", check: true)
+      assert_equal ["PATCH /v1/keys/k1", "POST /v1/templates/tp1/publish", "POST /v1/templates/tp1/duplicate",
+                    "POST /v1/suppressions/batch", "POST /v1/suppressions/batch/remove",
+                    "GET /v1/domains/d1/records", "GET /v1/domains/d1/records?check=true"], lines(rec)
+      assert_equal({ "name" => "Staging" }, rec.seen[0][:body])
+      assert_equal({ "slug" => "welcome-v2" }, rec.seen[2][:body])
+      assert_equal({ "emails" => %w[a@x.com b@x.com] }, rec.seen[3][:body])
+    end
+  end
+
+  def test_campaign_drafts_and_paging
+    recording do |q, rec|
+      assert_equal [{ "id" => "b1" }], q.campaigns.list(limit: 10, after: "b0")
+      q.campaigns.create_draft(name: "Feb", list_id: "l1", idempotency_key: "k-1")
+      q.campaigns.update_draft("b1", subject: "Hello", segment_id: nil)
+      q.campaigns.duplicate("b1")
+      q.campaigns.send_draft("b1", scheduled_at: "2027-01-02T09:00:00Z", idempotency_key: "k-2")
+      q.campaigns.send_draft("b1")
+      q.campaigns.delete_draft("b1")
+      assert_equal ["GET /v1/broadcasts?limit=10&after=b0", "POST /v1/broadcasts/drafts", "PATCH /v1/broadcasts/b1",
+                    "POST /v1/broadcasts/b1/duplicate", "POST /v1/broadcasts/b1/send", "POST /v1/broadcasts/b1/send",
+                    "DELETE /v1/broadcasts/b1"], lines(rec)
+      assert_equal({ "name" => "Feb", "listId" => "l1" }, rec.seen[1][:body])
+      assert_equal "k-1", rec.seen[1][:idem]
+      assert_equal({ "subject" => "Hello", "segmentId" => nil }, rec.seen[2][:body])
+      assert_equal({ "scheduledAt" => "2027-01-02T09:00:00Z" }, rec.seen[4][:body])
+      assert_equal "k-2", rec.seen[4][:idem]
+      assert_equal({}, rec.seen[5][:body])
+    end
+  end
+
+  def test_account_contacts_properties_imports_request_logs
+    recording do |q, rec|
+      q.contacts.list_all(email: "ada", unsubscribed: false, limit: 50)
+      q.contacts.retrieve("ada@x.com")
+      q.contacts.add(email: "ada@x.com", list_ids: %w[l1 l2])
+      q.contacts.update("c1", metadata: { plan: nil }, unsubscribed: true, phone: nil)
+      q.contacts.add_to_list("c1", "l1")
+      q.contacts.remove_from_list("c1", "l1")
+      q.contacts.segments("c1")
+      q.contacts.delete("c1")
+      q.contacts.list("l1", after: "c9", limit: 20)
+      q.contacts.properties.list
+      q.contacts.properties.create(key: "plan", type: "string")
+      q.contacts.properties.update("p1", description: "Billing plan")
+      q.contacts.properties.remove("p1")
+      q.contacts.imports.list(limit: 5)
+      q.contacts.imports.get("i1")
+      q.request_logs.list(status: "4xx", method: "POST", api_key_id: "k1")
+      q.request_logs.get("req1")
+      assert_equal [
+        "GET /v1/contacts?email=ada&unsubscribed=false&limit=50",
+        "GET /v1/contacts/ada%40x.com",
+        "POST /v1/contacts",
+        "PATCH /v1/contacts/c1",
+        "POST /v1/contacts/c1/lists/l1",
+        "DELETE /v1/contacts/c1/lists/l1",
+        "GET /v1/contacts/c1/segments",
+        "DELETE /v1/contacts/c1",
+        "GET /v1/contacts/l1?limit=20&after=c9",
+        "GET /v1/contacts/properties",
+        "POST /v1/contacts/properties",
+        "PATCH /v1/contacts/properties/p1",
+        "DELETE /v1/contacts/properties/p1",
+        "GET /v1/contacts/imports?limit=5",
+        "GET /v1/contacts/imports/i1",
+        "GET /v1/request-logs?status=4xx&method=POST&apiKeyId=k1",
+        "GET /v1/request-logs/req1"
+      ], lines(rec)
+      assert_equal({ "email" => "ada@x.com", "listIds" => %w[l1 l2] }, rec.seen[2][:body])
+      assert_equal({ "phone" => nil, "metadata" => { "plan" => nil }, "unsubscribed" => true }, rec.seen[3][:body])
+      assert_equal({ "description" => "Billing plan" }, rec.seen[11][:body])
+    end
+  end
 end

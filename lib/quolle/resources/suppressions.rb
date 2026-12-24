@@ -22,6 +22,18 @@ module Quolle
         @client.request("POST", "/v1/suppressions", body: { email: email })
       end
 
+      # Suppress up to 100 addresses: +suppressed+ and +data+. One already
+      # suppressed keeps its reason.
+      def create_many(emails)
+        @client.request("POST", "/v1/suppressions/batch", body: { emails: emails.to_a })
+      end
+
+      # Remove up to 100 addresses, each by the same rules as #remove:
+      # +removed+, and +failed+ with each address's +code+ and +error+.
+      def remove_many(emails)
+        @client.request("POST", "/v1/suppressions/batch/remove", body: { emails: emails.to_a })
+      end
+
       # Mail an address again. Refused for complaints and unsubscribes (only
       # the recipient can undo those) and limited for bounces.
       def remove(email)

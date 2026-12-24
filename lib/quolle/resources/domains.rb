@@ -26,9 +26,12 @@ module Quolle
         @client.request("GET", "/v1/domains/#{Path.escape(id)}")["domain"]
       end
 
-      # @return [Hash] the DNS records to publish, and which are found
-      def records(id)
-        @client.request("GET", "/v1/domains/#{Path.escape(id)}/records")
+      # The DNS records to publish. With +check: true+ each record also carries
+      # its DNS +status+ (ok, missing or wrong) and the value +found+. While
+      # another account holds the domain, the answer has a +claim+ note.
+      # @return [Hash]
+      def records(id, check: false)
+        @client.call("GET", "/v1/domains/#{Path.escape(id)}/records", query: check ? { check: "true" } : nil)
       end
 
       # Check DNS again now instead of waiting for the next automatic check.

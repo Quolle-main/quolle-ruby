@@ -51,6 +51,24 @@ quolle.emails.send(
 )
 ```
 
+### Copies, reply-to and headers
+
+```ruby
+quolle.emails.send(
+  from: "hello@mail.yourdomain.com",
+  to: "ada@example.com",
+  cc: "accounts@example.com",                    # to + cc + bcc: at most 50 addresses
+  bcc: ["audit@yourdomain.com"],
+  reply_to: ["support@yourdomain.com", "ada.manager@yourdomain.com"], # up to 10
+  headers: { "X-Entity-Ref-ID" => "order-1042" }, # up to 12 of your own headers
+  topic_id: "topic_product_news",                # skipped if the contact opted out of it
+  subject: "Your order",
+  html: "<p>…</p>"
+)
+```
+
+`cc` and `bcc` aren't accepted by `send_batch`.
+
 ### Templates
 
 ```ruby
@@ -128,6 +146,10 @@ email = quolle.emails.get("a1b2c3d4-...")
 puts email["status"] # queued | sending | sent | delivered | bounced | failed
 
 quolle.emails.cancel("a1b2c3d4-...") # only while status == "scheduled"
+quolle.emails.reschedule("a1b2c3d4-...", "2027-01-05T09:00:00Z") # move it instead
+
+files = quolle.emails.attachments("a1b2c3d4-...")                # names, types and sizes it carried
+link = quolle.emails.share("a1b2c3d4-...", expires_in_hours: 24) # link["url"]: a view-only page
 ```
 
 ## Error handling
@@ -180,11 +202,17 @@ These need a **full-access** API key. A sending-only key gets `403` with code `r
 created = quolle.domains.create("mail.example.com")    # created["dnsRecords"] to publish
 quolle.domains.verify(created["domain"]["id"])          # check DNS now
 quolle.domains.list.each { |d| puts "#{d["domain"]} #{d["status"]}" }
+quolle.domains.records(created["domain"]["id"], check: true) # each record's DNS status, and what was found
 
 # API keys
 new_key = quolle.api_keys.create(name: "web app", scope: "sending", domains: ["mail.example.com"])
 puts new_key["key"]                                      # shown once
+quolle.api_keys.rename(new_key["id"], "web app (old)")
 quolle.api_keys.remove(new_key["id"])
+
+# Every request made with your keys in the last 30 days
+page = quolle.request_logs.list(status: "4xx", limit: 50)  # page["data"], page["has_more"]
+older = quolle.request_logs.list(after: page["data"].last["id"])
 
 # Webhook endpoints
 hook = quolle.webhooks.create(url: "https://example.com/hooks/quolle", events: %w[email.delivered email.bounced])
@@ -225,6 +253,24 @@ form = quolle.contacts.lists.set_signup_form(list["id"], enabled: true, origins:
 puts form["embedHtml"]
 ```
 
+A contact belongs to your account, once per address; lists group them. Methods that take a contact accept its id or its email address:
+
+```ruby
+quolle.contacts.add(email: "grace@example.com", list_ids: [list["id"]])   # or on no list at all
+page = quolle.contacts.list_all(email: "example.com", limit: 100)         # then after: <last id>
+grace = quolle.contacts.retrieve("grace@example.com")                     # with its lists and topic opt-outs
+quolle.contacts.update(grace["id"], metadata: { plan: "pro", trial: nil }) # merged; nil removes a key
+quolle.contacts.add_to_list(grace["id"], other_list["id"])
+quolle.contacts.remove_from_list(grace["id"], list["id"])
+quolle.contacts.segments(grace["id"])                                     # segments it matches now
+quolle.contacts.delete(grace["id"])                                       # off every list
+
+# Typed fields: a declared field's values must match its type
+quolle.contacts.properties.create(key: "renewsOn", type: "date", description: "Next renewal")
+# Each CSV import and what came of it
+imports = quolle.contacts.imports.list["imports"]
+```
+
 Segments, topics, suppressions and the blocklist work the same way:
 
 ```ruby
@@ -233,6 +279,8 @@ quolle.segments.preview(pro["rule"])               # { "total" => …, "sample" 
 
 quolle.topics.create("Product news")               # kinds of mail a contact can opt out of
 quolle.suppressions.create("bounced@example.com")
+quolle.suppressions.create_many(%w[a@example.com b@example.com]) # up to 100
+result = quolle.suppressions.remove_many(["a@example.com"])      # result["failed"] says why
 quolle.blocklist.create("competitor.example")      # an address or a whole domain
 ```
 
@@ -262,6 +310,21 @@ links = quolle.campaigns.links(sent["id"])["links"]              # what people c
 File.binwrite("report.pdf", quolle.campaigns.report(sent["id"]))    # or format: "xlsx"
 quolle.campaigns.cancel(sent["id"])
 ```
+
+### Drafts
+
+Save a campaign and send it later. Every field is optional until you send:
+
+```ruby
+d = quolle.campaigns.create_draft(name: "February promo", list_id: list["id"])
+quolle.campaigns.update_draft(d["id"], subject: "February offers", html: "<p>…</p>", from: "Acme <news@mail.example.com>")
+quolle.campaigns.get(d["id"])["draft"]                          # the saved content
+quolle.campaigns.send_draft(d["id"], idempotency_key: "send-#{d["id"]}") # or scheduled_at:
+copy = quolle.campaigns.duplicate(sent["id"])                   # any campaign, as a new draft
+quolle.campaigns.delete_draft(copy["id"])
+```
+
+A draft that's missing something gets a `400` from `send_draft`, naming the fields, and stays a draft. `campaigns.list` takes `limit:`, `after:` and `before:`; `list_page` also returns `has_more`.
 
 Start from a saved template: `t = quolle.campaigns.from_template(template_id)` gives its subject and HTML (layout included), and `unknownFields` lists merge tags no contact has. Pass `template_id: t["templateId"]` to `create` to record where it came from.
 
@@ -316,6 +379,10 @@ quolle.emails.send(from: "Acme <hello@mail.example.com>", to: "ada@example.com",
 tpl = quolle.templates.list.find { |t| t["slug"] == "welcome" }
 quolle.templates.update(tpl["id"], subject: "Welcome aboard, {{name}}")
 history = quolle.templates.versions(tpl["id"])
+
+copy = quolle.templates.duplicate(tpl["id"])          # a draft copy, "welcome-copy"
+quolle.templates.update(copy["id"], body: "<p>…</p>")
+quolle.templates.publish(copy["id"])                  # drafts can't be sent until published
 ```
 
 ## Anything else

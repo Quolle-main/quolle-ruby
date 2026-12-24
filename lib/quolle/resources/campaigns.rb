@@ -16,9 +16,52 @@ module Quolle
         @client = client
       end
 
-      # @return [Array<Hash>] campaigns, newest first, with delivery and engagement counts
-      def list
-        @client.request("GET", "/v1/broadcasts")["broadcasts"] || []
+      # @return [Array<Hash>] campaigns, newest first, with delivery and
+      #   engagement counts (50 by default; #list_page also gives +has_more+)
+      def list(limit: nil, after: nil, before: nil)
+        list_page(limit: limit, after: after, before: before)["broadcasts"] || []
+      end
+
+      # One page: +broadcasts+ and +has_more+. +limit:+ up to 100; pass the last
+      # id as +after:+ for the next page.
+      def list_page(limit: nil, after: nil, before: nil)
+        @client.call("GET", "/v1/broadcasts", query: { limit: limit, after: after, before: before })
+      end
+
+      # Save a campaign without sending it. Every field is optional; send it
+      # later with #send_draft. +get(id)["draft"]+ reads it back.
+      def create_draft(name: UNSET, list_id: UNSET, from: nil, reply_to: UNSET, subject: nil, html: nil,
+                       topic_id: UNSET, segment_id: UNSET, template_id: UNSET, idempotency_key: nil)
+        body = draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id)
+        headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
+        @client.request("POST", "/v1/broadcasts/drafts", body: body, headers: headers)["draft"]
+      end
+
+      # Change a draft: only the fields passed; +nil+ clears one. 409 once it
+      # isn't a draft.
+      def update_draft(id, name: UNSET, list_id: UNSET, from: nil, reply_to: UNSET, subject: nil, html: nil,
+                       topic_id: UNSET, segment_id: UNSET, template_id: UNSET)
+        body = draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id)
+        @client.request("PATCH", "/v1/broadcasts/#{Path.escape(id)}", body: body)["draft"]
+      end
+
+      # Copy any campaign, sent or not, into a new draft.
+      def duplicate(id)
+        @client.request("POST", "/v1/broadcasts/#{Path.escape(id)}/duplicate")["draft"]
+      end
+
+      # Delete a draft. A campaign that was scheduled or sent keeps its history
+      # (409); cancel it instead.
+      def delete_draft(id)
+        @client.request("DELETE", "/v1/broadcasts/#{Path.escape(id)}")
+      end
+
+      # Send a draft now, or at +scheduled_at:+. Same checks as #create; an
+      # incomplete draft gets 400 naming the missing +fields+ and stays a draft.
+      def send_draft(id, scheduled_at: nil, idempotency_key: nil)
+        headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
+        @client.request("POST", "/v1/broadcasts/#{Path.escape(id)}/send",
+                        body: Body.compact(scheduledAt: scheduled_at), headers: headers)
       end
 
       # Send a campaign now, or at +scheduled_at:+ (ISO 8601). +topic_id:+
@@ -131,6 +174,12 @@ module Quolle
       end
 
       private
+
+      def draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id)
+        Body.compact(from: from, subject: subject, html: html)
+            .merge(Body.nullable(name: name, listId: list_id, replyTo: reply_to, topicId: topic_id,
+                                 segmentId: segment_id, templateId: template_id))
+      end
 
       def message(list_id, from, subject, html, name, reply_to, topic_id, segment_id)
         Body.compact(listId: list_id, from: from, subject: subject, html: html, name: name, replyTo: reply_to)

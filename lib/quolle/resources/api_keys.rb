@@ -29,6 +29,12 @@ module Quolle
         @client.request("POST", "/v1/keys", body: body)
       end
 
+      # Rename a key. Only the name changes; the key keeps working.
+      # @return [Hash] { "id", "name" }
+      def rename(id, name)
+        @client.request("PATCH", "/v1/keys/#{Path.escape(id)}", body: { name: name })
+      end
+
       # Revoke a key. Requests made with it fail from now on.
       def remove(id)
         @client.request("DELETE", "/v1/keys/#{Path.escape(id)}")
