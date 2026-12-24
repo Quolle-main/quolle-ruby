@@ -47,21 +47,125 @@ module Quolle
       end
     end
 
-    # Contacts on lists (+client.contacts+). Lists are +client.contacts.lists+.
+    # Typed contact fields (+client.contacts.properties+). A declared field's
+    # values must match its type on writes through the contacts API.
+    class ContactProperties
+      def initialize(client)
+        @client = client
+      end
+
+      def list
+        @client.request("GET", "/v1/contacts/properties")["properties"] || []
+      end
+
+      # Declare a field. Its key and type ("string", "number", "boolean" or
+      # "date") are fixed once declared.
+      def create(key:, type:, description: nil)
+        body = Body.compact(key: key, type: type, description: description)
+        @client.request("POST", "/v1/contacts/properties", body: body)["property"]
+      end
+
+      # Change a field's description (the only part that changes); nil clears it.
+      def update(id, description:)
+        @client.request("PATCH", "/v1/contacts/properties/#{Path.escape(id)}", body: { description: description })["property"]
+      end
+
+      # Remove a declaration. Contacts keep their values, now free-form.
+      def remove(id)
+        @client.request("DELETE", "/v1/contacts/properties/#{Path.escape(id)}")
+      end
+    end
+
+    # Each CSV import and what came of it (+client.contacts.imports+).
+    class ContactImports
+      def initialize(client)
+        @client = client
+      end
+
+      # +imports+ and +has_more+, newest first (50 by default, up to 100).
+      def list(limit: nil, after: nil, before: nil)
+        @client.call("GET", "/v1/contacts/imports", query: { limit: limit, after: after, before: before })
+      end
+
+      # One import, with its full +summary+.
+      def get(id)
+        @client.request("GET", "/v1/contacts/imports/#{Path.escape(id)}")["import"]
+      end
+    end
+
+    # Contacts (+client.contacts+). A contact belongs to the account, once per
+    # address; lists group them. Lists are +client.contacts.lists+, typed fields
+    # +client.contacts.properties+ and CSV import history +client.contacts.imports+.
+    # Where a method takes +ref+, pass the contact's id or its email address.
     # Needs a full-access API key.
     class Contacts
       # @return [ContactLists]
       attr_reader :lists
+      # @return [ContactProperties]
+      attr_reader :properties
+      # @return [ContactImports]
+      attr_reader :imports
 
       def initialize(client)
         @client = client
         @lists = ContactLists.new(client)
+        @properties = ContactProperties.new(client)
+        @imports = ContactImports.new(client)
       end
 
-      # One page of a list's contacts, newest first: +contacts+ and +pagination+.
-      # 100 a page by default, at most 500.
-      def list(list_id, page: nil, limit: nil)
-        @client.call("GET", "/v1/contacts/#{Path.escape(list_id)}", query: { page: page, limit: limit })
+      # One page of a list's contacts, newest first: +contacts+ and +pagination+
+      # (or +has_more+ when paging with +after:+/+before:+). 100 a page by
+      # default, at most 500.
+      def list(list_id, page: nil, limit: nil, after: nil, before: nil)
+        query = { page: page, limit: limit, after: after, before: before }
+        @client.call("GET", "/v1/contacts/#{Path.escape(list_id)}", query: query)
+      end
+
+      # Every contact in the account: +contacts+ and +has_more+, newest first
+      # (100 by default, up to 500). +email:+ matches part of an address.
+      def list_all(email: nil, list_id: nil, unsubscribed: nil, limit: nil, after: nil, before: nil)
+        query = { email: email, listId: list_id, unsubscribed: unsubscribed, limit: limit, after: after, before: before }
+        @client.call("GET", "/v1/contacts", query: query)
+      end
+
+      # One contact by id or address, with its +lists+ and +optedOutOfTopics+.
+      def retrieve(ref)
+        @client.request("GET", "/v1/contacts/#{Path.escape(ref)}")["contact"]
+      end
+
+      # Create a contact on no list, or on several (+list_ids:+, up to 20).
+      def add(email:, first_name: nil, last_name: nil, phone: nil, metadata: nil, list_ids: nil)
+        body = Body.compact(email: email, firstName: first_name, lastName: last_name, phone: phone,
+                            metadata: metadata, listIds: list_ids)
+        @client.request("POST", "/v1/contacts", body: body)
+      end
+
+      # Change a contact. +metadata:+ is merged (a nil value removes that key);
+      # +unsubscribed:+ can only be true. +nil+ for a name or phone clears it.
+      def update(ref, first_name: Body::UNSET, last_name: Body::UNSET, phone: Body::UNSET, metadata: nil, unsubscribed: nil)
+        body = Body.nullable(firstName: first_name, lastName: last_name, phone: phone)
+                   .merge(Body.compact(metadata: metadata, unsubscribed: unsubscribed))
+        @client.request("PATCH", "/v1/contacts/#{Path.escape(ref)}", body: body)["contact"]
+      end
+
+      # Delete a contact from the account (off every list). Its suppression record stays.
+      def delete(ref)
+        @client.request("DELETE", "/v1/contacts/#{Path.escape(ref)}")
+      end
+
+      # Put a contact on a list: +contactId+, +listId+, +added+.
+      def add_to_list(ref, list_id)
+        @client.request("POST", "/v1/contacts/#{Path.escape(ref)}/lists/#{Path.escape(list_id)}")
+      end
+
+      # Take a contact off a list. It stays in the account.
+      def remove_from_list(ref, list_id)
+        @client.request("DELETE", "/v1/contacts/#{Path.escape(ref)}/lists/#{Path.escape(list_id)}")
+      end
+
+      # @return [Array<Hash>] the saved segments the contact matches now
+      def segments(ref)
+        @client.request("GET", "/v1/contacts/#{Path.escape(ref)}/segments")["segments"] || []
       end
 
       # Add a contact to a list. +metadata+ holds custom fields, usable in

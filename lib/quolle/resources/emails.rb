@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "time"
+
 module Quolle
   module Resources
     # Send and manage emails.
@@ -16,9 +18,14 @@ module Quolle
       # "marketing"; marketing mail gets unsubscribe headers and honours
       # unsubscribes.
       #
-      # @param params [Hash] from:, to:, subject:, html:, text:, template:,
-      #   variables:, reply_to:/replyTo:, scheduled_at:/scheduledAt:, metadata:,
-      #   attachments:, type:
+      # +cc:+ and +bcc:+ take an address or an array; +to+, +cc+ and +bcc+
+      # together take at most 50 (not on send_batch). +reply_to:+ takes one
+      # address or up to 10. +headers:+ adds up to 12 of your own email
+      # headers. +topic_id:+ skips contacts who opted out of that topic.
+      #
+      # @param params [Hash] from:, to:, cc:, bcc:, subject:, html:, text:,
+      #   template:, variables:, reply_to:/replyTo:, headers:, topic_id:/topicId:,
+      #   scheduled_at:/scheduledAt:, metadata:, attachments:, type:
       # @return [Hash] at least "id" and "message"
       def create(idempotency_key: nil, **params)
         headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
@@ -55,6 +62,31 @@ module Quolle
         @client.request("DELETE", "/v1/emails/#{escape(id)}/cancel")
       end
 
+      # Move a scheduled email to another time. +scheduled_at+ is an ISO 8601
+      # String with an offset or Z, or a Time. Same rules as scheduling: in the
+      # future, at most 90 days ahead. Only a scheduled email can be moved.
+      # @return [Hash] { "id", "scheduledAt", "status" }
+      def reschedule(id, scheduled_at)
+        when_at = scheduled_at.respond_to?(:iso8601) ? scheduled_at.iso8601 : scheduled_at
+        @client.request("PATCH", "/v1/emails/#{escape(id)}", body: { scheduledAt: when_at })
+      end
+
+      # What the email carried: filename, contentType, size. Quolle keeps the
+      # record, not the files.
+      # @return [Array<Hash>]
+      def attachments(id)
+        @client.request("GET", "/v1/emails/#{escape(id)}/attachments")["attachments"] || []
+      end
+
+      # A link that shows the email as sent, without account access. Lasts 24
+      # hours unless +expires_in_hours:+ (1-168) says otherwise, and can't be
+      # withdrawn early.
+      # @return [Hash] { "url", "expiresAt" }
+      def share(id, expires_in_hours: nil)
+        body = expires_in_hours ? { expiresInHours: expires_in_hours } : {}
+        @client.request("POST", "/v1/emails/#{escape(id)}/share", body: body)
+      end
+
       private
 
       # Accept Ruby-idiomatic snake_case keys and map them to the API's
@@ -66,6 +98,7 @@ module Quolle
           k = "replyTo" if k == "reply_to"
           k = "scheduledAt" if k == "scheduled_at"
           k = "type" if k == "message_type"
+          k = "topicId" if k == "topic_id"
           out[k] = value
         end
         out

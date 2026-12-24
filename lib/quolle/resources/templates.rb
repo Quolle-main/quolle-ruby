@@ -44,6 +44,17 @@ module Quolle
         @client.request("DELETE", path(id))
       end
 
+      # Publish a draft so it can be sent. Changes nothing else and writes no version.
+      def publish(id)
+        @client.request("POST", "#{path(id)}/publish")["template"]
+      end
+
+      # Copy a template as a draft with its own history. +slug:+ defaults to
+      # the original's plus "-copy", +name:+ to the original's plus "(copy)".
+      def duplicate(id, slug: nil, name: nil)
+        @client.request("POST", "#{path(id)}/duplicate", body: Body.compact(slug: slug, name: name))["template"]
+      end
+
       # @return [Array<Hash>] version history, newest first
       def versions(id)
         @client.request("GET", "#{path(id)}/versions")["versions"] || []

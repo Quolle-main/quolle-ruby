@@ -19,6 +19,7 @@ require_relative "resources/blocklist"
 require_relative "resources/campaigns"
 require_relative "resources/automations"
 require_relative "resources/templates"
+require_relative "resources/request_logs"
 
 module Quolle
   # The Quolle API client.
@@ -42,7 +43,7 @@ module Quolle
     attr_reader :domains
     # @return [Quolle::Resources::ApiKeys] API keys (full-access key)
     attr_reader :api_keys
-    # @return [Quolle::Resources::Contacts] contacts on lists, and CSV import; lists are +contacts.lists+
+    # @return [Quolle::Resources::Contacts] contacts, by id or address; lists are +contacts.lists+
     attr_reader :contacts
     # @return [Quolle::Resources::Segments] saved audience rules
     attr_reader :segments
@@ -58,6 +59,8 @@ module Quolle
     attr_reader :automations
     # @return [Quolle::Resources::Templates] email templates
     attr_reader :templates
+    # @return [Quolle::Resources::RequestLogs] every request made with your keys in the last 30 days
+    attr_reader :request_logs
 
     # 429s that retrying can't fix: the limit resets at a fixed time (midnight
     # UTC, the next billing period), not in seconds. Raised at once so the
@@ -90,6 +93,7 @@ module Quolle
       @campaigns = Resources::Campaigns.new(self)
       @automations = Resources::Automations.new(self)
       @templates = Resources::Templates.new(self)
+      @request_logs = Resources::RequestLogs.new(self)
     end
 
     # Perform an authenticated request and return the parsed JSON body.
