@@ -338,6 +338,39 @@ quolle.campaigns.resume(campaign_id)   # re-checks the plan, limits and domain, 
 
 If a reason still stands, `resume` raises `Quolle::Error` with its `code` (e.g. `"subscription_past_due"`). A campaign Quolle held (spam complaints, bounces, a failed test batch) has `resumable` false: contact support, or `cancel` it to skip the rest.
 
+## Offers and purchases
+
+Give every person in a campaign their own coupon code, tell Quolle about your orders, and each campaign's report shows what it earned.
+
+```ruby
+# Quolle makes a unique code per recipient: XMAS-7KQ2MP4D
+offer = quolle.offers.create(name: "Christmas gift", kind: "generated", description: "15% off your next order",
+                             prefix: "XMAS", expires_at: "2026-12-31T23:59:59+01:00")["offer"]
+
+# Or hand out your own codes, one per recipient
+own = quolle.offers.create(name: "Free delivery", kind: "uploaded", codes: %w[SHIP-001 SHIP-002])["offer"]
+quolle.offers.upload_codes(own["id"], more_codes)
+
+# Each recipient's email shows their code where you put {{offerCode}}
+quolle.campaigns.create(list_id: list_id, from: "news@acme.com", subject: "A gift for you",
+                        html: "<p>Your code: {{offerCode}}</p>", offer_id: offer["id"])
+
+# At checkout
+check = quolle.offers.check_code("XMAS-7KQ2MP4D") # valid, reason, email, campaignId, ...
+quolle.offers.redeem_code(check["code"], order_id: "1001") if check["valid"]
+
+# Report each paid order. Safe to retry: the same order id is recorded once.
+r = quolle.purchases.report(order_id: "1001", amount: 15_000, email: "ada@example.com", currency: "NGN",
+                            code: "XMAS-7KQ2MP4D")
+puts r["purchase"]["campaignId"], r["purchase"]["attributedBy"], r["duplicate"]
+
+p quolle.campaigns.get(campaign_id)["revenue"] # purchases, buyers, revenue per currency, conversionRate
+quolle.purchases.list(campaign_id: campaign_id)
+quolle.purchases.refund("1001") # comes off revenue
+```
+
+A purchase counts for the campaign whose coupon code was used, otherwise for the last campaign the buyer clicked in the 7 days before buying.
+
 ## Automations
 
 ```ruby

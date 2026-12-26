@@ -17,7 +17,9 @@ class ResourcesTest < Minitest::Test
     "lists" => [{ "id" => "l1", "contactCount" => 3 }], "segments" => [], "topics" => [],
     "broadcasts" => [{ "id" => "b1" }], "runs" => [{ "id" => "run1" }], "templates" => [],
     "template" => { "id" => "tp1", "slug" => "welcome" }, "versions" => [{ "id" => "v1" }],
-    "version" => { "id" => "v1", "body" => "<p/>" }
+    "version" => { "id" => "v1", "body" => "<p/>" },
+    "data" => [{ "id" => "x1" }], "has_more" => true, "purchase" => { "orderId" => "1001" }, "duplicate" => false,
+    "offer" => { "id" => "of_1" }, "code" => { "code" => "XMAS-7KQ2MP4D", "valid" => true }
   )
 
   class Recorder
@@ -476,6 +478,61 @@ class ResourcesTest < Minitest::Test
       assert_equal({ "email" => "ada@x.com", "listIds" => %w[l1 l2] }, rec.seen[2][:body])
       assert_equal({ "phone" => nil, "metadata" => { "plan" => nil }, "unsubscribed" => true }, rec.seen[3][:body])
       assert_equal({ "description" => "Billing plan" }, rec.seen[11][:body])
+    end
+  end
+
+  def test_purchases
+    recording do |q, rec|
+      r = q.purchases.report(order_id: "1001", amount: 15_000, email: "ada@acme.com", currency: "NGN", code: "XMAS-7KQ2MP4D")
+      assert_equal false, r["duplicate"]
+      page = q.purchases.list(campaign_id: "bc_1", limit: 10)
+      assert_equal({ "data" => [{ "id" => "x1" }], "has_more" => true }, page)
+      assert_equal "1001", q.purchases.get("order #7")["orderId"]
+      q.purchases.refund("1001")
+      assert_equal [
+        "POST /v1/purchases",
+        "GET /v1/purchases?campaignId=bc_1&limit=10",
+        "GET /v1/purchases/order%20%237",
+        "POST /v1/purchases/1001/refund"
+      ], lines(rec)
+      assert_equal({ "orderId" => "1001", "amount" => 15_000, "email" => "ada@acme.com", "currency" => "NGN",
+                     "code" => "XMAS-7KQ2MP4D" }, rec.seen[0][:body])
+    end
+  end
+
+  def test_offers
+    recording do |q, rec|
+      q.offers.create(name: "Xmas", kind: "generated", prefix: "XMAS")
+      assert_equal "x1", q.offers.list(include_archived: true)[0]["id"]
+      assert_equal "of_1", q.offers.get("of_1")["id"]
+      q.offers.update("of_1", archived: true, expires_at: nil)
+      q.offers.upload_codes("of_1", %w[A1B2C3 D4E5F6])
+      assert q.offers.list_codes("of_1", status: "available", limit: 100)["has_more"]
+      assert q.offers.check_code(" xmas-7kq2mp4d ")["valid"]
+      q.offers.redeem_code("XMAS-7KQ2MP4D", order_id: "1001")
+      q.campaigns.create(list_id: "l1", from: "a@acme.com", subject: "Gift", html: "{{offerCode}}", offer_id: "of_1")
+      q.campaigns.create_draft(offer_id: "of_1")
+      q.campaigns.update_draft("bc_1", offer_id: nil)
+      assert_equal [
+        "POST /v1/offers",
+        "GET /v1/offers?includeArchived=true",
+        "GET /v1/offers/of_1",
+        "PATCH /v1/offers/of_1",
+        "POST /v1/offers/of_1/codes",
+        "GET /v1/offers/of_1/codes?status=available&limit=100",
+        "GET /v1/offers/codes/xmas-7kq2mp4d",
+        "POST /v1/offers/codes/XMAS-7KQ2MP4D/redeem",
+        "POST /v1/broadcasts",
+        "POST /v1/broadcasts/drafts",
+        "PATCH /v1/broadcasts/bc_1"
+      ], lines(rec)
+      assert_equal({ "name" => "Xmas", "kind" => "generated", "prefix" => "XMAS" }, rec.seen[0][:body])
+      assert_equal({ "archived" => true, "expiresAt" => nil }, rec.seen[3][:body])
+      assert_equal({ "codes" => %w[A1B2C3 D4E5F6] }, rec.seen[4][:body])
+      assert_equal({ "orderId" => "1001" }, rec.seen[7][:body])
+      assert_equal "of_1", rec.seen[8][:body]["offerId"]
+      assert_equal({ "offerId" => "of_1" }, rec.seen[9][:body])
+      assert_equal({ "offerId" => nil }, rec.seen[10][:body])
     end
   end
 end

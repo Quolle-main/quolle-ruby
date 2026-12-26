@@ -14,6 +14,8 @@ require_relative "resources/api_keys"
 require_relative "resources/contacts"
 require_relative "resources/segments"
 require_relative "resources/topics"
+require_relative "resources/purchases"
+require_relative "resources/offers"
 require_relative "resources/suppressions"
 require_relative "resources/blocklist"
 require_relative "resources/campaigns"
@@ -48,7 +50,7 @@ module Quolle
     # @return [Quolle::Resources::Segments] saved audience rules
     attr_reader :segments
     # @return [Quolle::Resources::Topics] kinds of mail a contact can opt out of
-    attr_reader :topics
+    attr_reader :topics, :purchases, :offers
     # @return [Quolle::Resources::Suppressions] addresses Quolle won't mail
     attr_reader :suppressions
     # @return [Quolle::Resources::Blocklist] addresses and domains you never want to mail
@@ -88,6 +90,8 @@ module Quolle
       @contacts = Resources::Contacts.new(self)
       @segments = Resources::Segments.new(self)
       @topics = Resources::Topics.new(self)
+      @purchases = Resources::Purchases.new(self)
+      @offers = Resources::Offers.new(self)
       @suppressions = Resources::Suppressions.new(self)
       @blocklist = Resources::Blocklist.new(self)
       @campaigns = Resources::Campaigns.new(self)

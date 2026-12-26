@@ -31,8 +31,8 @@ module Quolle
       # Save a campaign without sending it. Every field is optional; send it
       # later with #send_draft. +get(id)["draft"]+ reads it back.
       def create_draft(name: UNSET, list_id: UNSET, from: nil, reply_to: UNSET, subject: nil, html: nil,
-                       topic_id: UNSET, segment_id: UNSET, template_id: UNSET, idempotency_key: nil)
-        body = draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id)
+                       topic_id: UNSET, segment_id: UNSET, template_id: UNSET, offer_id: UNSET, idempotency_key: nil)
+        body = draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id, offer_id)
         headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
         @client.request("POST", "/v1/broadcasts/drafts", body: body, headers: headers)["draft"]
       end
@@ -40,8 +40,8 @@ module Quolle
       # Change a draft: only the fields passed; +nil+ clears one. 409 once it
       # isn't a draft.
       def update_draft(id, name: UNSET, list_id: UNSET, from: nil, reply_to: UNSET, subject: nil, html: nil,
-                       topic_id: UNSET, segment_id: UNSET, template_id: UNSET)
-        body = draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id)
+                       topic_id: UNSET, segment_id: UNSET, template_id: UNSET, offer_id: UNSET)
+        body = draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id, offer_id)
         @client.request("PATCH", "/v1/broadcasts/#{Path.escape(id)}", body: body)["draft"]
       end
 
@@ -68,12 +68,15 @@ module Quolle
       # leaves out people who opted out of that topic; +segment_id:+ sends only
       # to the list's contacts matching that segment. +template_id:+ records the
       # saved template it started from (see #from_template); the +html:+ passed
-      # is what's sent. Pass +idempotency_key:+ so a retried call can't send it twice.
+      # is what's sent. +offer_id:+ gives each recipient their own coupon code
+      # from that offer, shown where the message has +{{offerCode}}+. Pass
+      # +idempotency_key:+ so a retried call can't send it twice.
       def create(list_id:, from:, subject:, html:, name: nil, reply_to: nil, topic_id: UNSET, segment_id: UNSET,
-                 scheduled_at: nil, template_id: nil, idempotency_key: nil)
+                 scheduled_at: nil, template_id: nil, offer_id: nil, idempotency_key: nil)
         body = message(list_id, from, subject, html, name, reply_to, topic_id, segment_id)
         body[:scheduledAt] = scheduled_at if scheduled_at
         body[:templateId] = template_id if template_id
+        body[:offerId] = offer_id if offer_id
         headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
         @client.request("POST", "/v1/broadcasts", body: body, headers: headers)
       end
@@ -82,6 +85,8 @@ module Quolle
       # +hold+ (also on #list) says why a campaign is held, or why a due
       # scheduled one is waiting: +{"code", "message", "resumable"}+, else nil.
       # +sourceTemplate+ is the saved template it started from, if any.
+      # +offer+ is its coupon offer and +revenue+ what it earned (+purchases+,
+      # +buyers+, +revenue+ per currency, +conversionRate+, ...).
       # @return [Hash]
       def get(id)
         @client.request("GET", "/v1/broadcasts/#{Path.escape(id)}")
@@ -175,10 +180,10 @@ module Quolle
 
       private
 
-      def draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id)
+      def draft_fields(name, list_id, from, reply_to, subject, html, topic_id, segment_id, template_id, offer_id = UNSET)
         Body.compact(from: from, subject: subject, html: html)
             .merge(Body.nullable(name: name, listId: list_id, replyTo: reply_to, topicId: topic_id,
-                                 segmentId: segment_id, templateId: template_id))
+                                 segmentId: segment_id, templateId: template_id, offerId: offer_id))
       end
 
       def message(list_id, from, subject, html, name, reply_to, topic_id, segment_id)

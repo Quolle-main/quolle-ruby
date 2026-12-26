@@ -2,6 +2,13 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.6.0 — 2026-12-26
+
+### Added
+- `purchases.report`, `list`, `get` and `refund`: tell Quolle about orders and see which campaign earned each (its coupon code, else the last campaign clicked within 7 days).
+- `offers.create`, `list`, `get`, `update`, `upload_codes`, `list_codes`, `check_code` and `redeem_code`: coupon offers that give every recipient their own code.
+- `offer_id:` on `campaigns.create`, `create_draft` and `update_draft`; `offer` and `revenue` on `campaigns.get`.
+
 ## 1.5.0 — 2026-12-24
 
 ### Added
